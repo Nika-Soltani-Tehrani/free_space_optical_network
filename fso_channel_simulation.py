@@ -119,11 +119,7 @@ def conditional_ber(h, power_w): # equation 15
 
 
 
-def average_ber_exact(power_w, sigma_s, sigma_R_sq):
-    """
-    Stable numerical evaluation of exact BER, Eq. (16).
-    Uses t = ln(h/B) + mu and combines exponential terms.
-    """
+def average_ber_exact(power_w, sigma_s, sigma_R_sq): # equation 16
     sigma_X_sq, sigma_X = turbulence_parameters(sigma_R_sq)
     gamma = pointing_parameter(sigma_s)
     g2 = gamma**2
@@ -132,25 +128,15 @@ def average_ber_exact(power_w, sigma_s, sigma_R_sq):
     B = config.A0 * config.H_L
 
     center = 4.0 * sigma_X_sq * g2
-
     log_const = np.log(g2 / 4.0)
-
-    log_ber_scale = (
-        np.log(config.ETA * power_w)
-        + np.log(B)
-        - mu
-        - np.log(np.sqrt(2.0) * config.NOISE_STD)
-    )
+    log_ber_scale = np.log(config.ETA * power_w) + np.log(B) - mu - np.log(np.sqrt(2.0) * config.NOISE_STD)
 
     def log_erfc_positive(z):
         return np.log(2.0) + log_ndtr(-np.sqrt(2.0) * z)
 
     def integrand(t):
         # Gaussian term after completing the square
-        log_value = (
-            log_const
-            - (t - center)**2 / (8.0 * sigma_X_sq)
-        )
+        log_value = log_const - (t - center)**2 / (8.0 * sigma_X_sq)
 
         # Channel-dependent BER erfc argument
         log_z = log_ber_scale + t
@@ -187,19 +173,7 @@ def average_ber_exact(power_w, sigma_s, sigma_R_sq):
 
 
 
-def average_ber_approx(
-    power_w, sigma_s, sigma_R_sq, epsilon=1e-4
-):
-    """
-    Diagnostic evaluation of Eq. (17).
-
-    epsilon is a numerical cutoff in the transformed variable:
-        t = ln(h/B) + mu
-
-    The result depends on epsilon because the printed Eq. (17)
-    has a singularity at t = 0. Do not treat this as the
-    mathematically exact value of the improper integral.
-    """
+def average_ber_approx(power_w, sigma_s, sigma_R_sq, epsilon=1e-4): # equation 17
     sigma_X_sq, sigma_X = turbulence_parameters(sigma_R_sq)
     gamma = pointing_parameter(sigma_s)
     g2 = gamma**2
@@ -208,12 +182,7 @@ def average_ber_approx(
     B = config.A0 * config.H_L
 
     center = 4.0 * sigma_X_sq * g2
-
-    log_const = (
-        0.5 * np.log(2.0 / np.pi)
-        + np.log(sigma_X)
-        + np.log(g2)
-    )
+    log_const = (0.5 * np.log(2.0 / np.pi) + np.log(sigma_X) + np.log(g2))
 
     def integrand(t):
         log_h = np.log(B) + t - mu
@@ -223,14 +192,8 @@ def average_ber_approx(
             return 0.0
 
         h = np.exp(log_h) if log_h > -745.0 else 0.0
-
         pb = conditional_ber(h, power_w)
-
-        log_value = (
-            log_const
-            - (t - center)**2 / (8.0 * sigma_X_sq)
-            - np.log(t)
-        )
+        log_value = (log_const - (t - center)**2 / (8.0 * sigma_X_sq) - np.log(t))
 
         if pb <= 0.0 or log_value < -745.0:
             return 0.0
