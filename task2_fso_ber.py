@@ -3,6 +3,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from scipy.integrate import quad, IntegrationWarning
+from scipy.special import log_ndtr
 from scipy.special import erfc
 import config
 
@@ -117,36 +118,136 @@ def conditional_ber(h, power_w): # equation 15
     return 0.5 * erfc(config.ETA * power_w * h / (np.sqrt(2.0) * config.NOISE_STD))
 
 
-def average_ber_exact(power_w, sigma_s, sigma_R_sq): # equation 16
-    def integrand(h):
-        return conditional_ber(h, power_w) * composite_pdf_exact(h, sigma_s, sigma_R_sq)
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", IntegrationWarning)
-        result, error = quad(integrand, 0.0, np.inf, epsabs=1e-11, epsrel=2e-6, limit=300)
-
-    if not np.isfinite(result) or result < 0.0:
-        return np.nan, np.nan, "non-finite or invalid integral"
-
-    if caught:
-        message = "; ".join(str(w.message) for w in caught)
-    else:
-        message = ""
-
-    return result, error, message
-
-
-def average_ber_approx(power_w, sigma_s, sigma_R_sq): # equation 17
-    sigma_X_sq, _ = turbulence_parameters(sigma_R_sq)
+def average_ber_exact(power_w, sigma_s, sigma_R_sq):
+    """
+    Stable numerical evaluation of exact BER, Eq. (16).
+    Uses t = ln(h/B) + mu and combines exponential terms.
+    """
+    sigma_X_sq, sigma_X = turbulence_parameters(sigma_R_sq)
     gamma = pointing_parameter(sigma_s)
-    mu = 2.0 * sigma_X_sq * (1.0 + 2.0 * gamma**2)
-    h_hat = config.A0 * config.H_L * np.exp(-mu)
+    g2 = gamma**2
 
-    def integrand(h):
-        return conditional_ber(h, power_w) * approximate_pdf(h, sigma_s, sigma_R_sq)
+    mu = 2.0 * sigma_X_sq * (1.0 + 2.0 * g2)
+    B = config.A0 * config.H_L
 
-    result, error = quad(integrand, h_hat, np.inf, epsabs=1e-12, epsrel=2e-6, limit=300)
+    center = 4.0 * sigma_X_sq * g2
+
+    log_const = np.log(g2 / 4.0)
+
+    log_ber_scale = (
+        np.log(config.ETA * power_w)
+        + np.log(B)
+        - mu
+        - np.log(np.sqrt(2.0) * config.NOISE_STD)
+    )
+
+    def log_erfc_positive(z):
+        return np.log(2.0) + log_ndtr(-np.sqrt(2.0) * z)
+
+    def integrand(t):
+        # Gaussian term after completing the square
+        log_value = (
+            log_const
+            - (t - center)**2 / (8.0 * sigma_X_sq)
+        )
+
+        # Channel-dependent BER erfc argument
+        log_z = log_ber_scale + t
+
+        if log_z > np.log(30.0):
+            return 0.0
+
+        if log_z < -350.0:
+            z_ber = 0.0
+        else:
+            z_ber = np.exp(log_z)
+
+        z_channel = t / np.sqrt(8.0 * sigma_X_sq)
+
+        log_value += log_erfc_positive(z_ber)
+        log_value += log_erfc_positive(z_channel)
+
+        if log_value < -745.0:
+            return 0.0
+
+        return np.exp(log_value)
+
+    result, error = quad(
+        integrand,
+        -np.inf,
+        np.inf,
+        epsabs=1e-12,
+        epsrel=1e-7,
+        limit=500
+    )
+
+    return result, error, ""
+
+
+
+
+def average_ber_approx(
+    power_w, sigma_s, sigma_R_sq, epsilon=1e-4
+):
+    """
+    Diagnostic evaluation of Eq. (17).
+
+    epsilon is a numerical cutoff in the transformed variable:
+        t = ln(h/B) + mu
+
+    The result depends on epsilon because the printed Eq. (17)
+    has a singularity at t = 0. Do not treat this as the
+    mathematically exact value of the improper integral.
+    """
+    sigma_X_sq, sigma_X = turbulence_parameters(sigma_R_sq)
+    gamma = pointing_parameter(sigma_s)
+    g2 = gamma**2
+
+    mu = 2.0 * sigma_X_sq * (1.0 + 2.0 * g2)
+    B = config.A0 * config.H_L
+
+    center = 4.0 * sigma_X_sq * g2
+
+    log_const = (
+        0.5 * np.log(2.0 / np.pi)
+        + np.log(sigma_X)
+        + np.log(g2)
+    )
+
+    def integrand(t):
+        log_h = np.log(B) + t - mu
+
+        # For extremely large h, conditional BER is effectively zero.
+        if log_h > 700.0:
+            return 0.0
+
+        h = np.exp(log_h) if log_h > -745.0 else 0.0
+
+        pb = conditional_ber(h, power_w)
+
+        log_value = (
+            log_const
+            - (t - center)**2 / (8.0 * sigma_X_sq)
+            - np.log(t)
+        )
+
+        if pb <= 0.0 or log_value < -745.0:
+            return 0.0
+
+        return np.exp(log_value) * pb
+
+    result, error = quad(
+        integrand,
+        epsilon,
+        np.inf,
+        epsabs=1e-12,
+        epsrel=1e-7,
+        limit=500
+    )
+
     return result, error
+
 
 
 def monte_carlo_ber(power_w, sigma_s, sigma_R_sq, rng): # Monte Carlo OOK simulation
@@ -237,7 +338,7 @@ def main():
             power_w = 10.0 ** ((power_dbm - 30.0) / 10.0)
 
             exact, exact_err, exact_message = average_ber_exact(power_w, sigma_s, sigma_R_sq)
-            approx, approx_err = average_ber_approx(power_w, sigma_s, sigma_R_sq)
+            approx, approx_err = average_ber_approx(power_w, sigma_s, sigma_R_sq, epsilon=1e-4)
             mc, mc_se, errors, nbits = monte_carlo_ber(power_w, sigma_s, sigma_R_sq, rng)
 
             exact_values.append(exact)
